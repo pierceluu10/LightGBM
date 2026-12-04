@@ -2562,3 +2562,62 @@ def test_classifier_eval_X_eval_y_encodes_labels(classes, pass_as_tuples, rng):
         np.testing.assert_array_equal(forwarded_eval_y[0], expected_eval_y)
     else:
         np.testing.assert_array_equal(forwarded_eval_y, expected_eval_y)
+
+
+@pytest.mark.parametrize(
+    "classes",
+    [
+        pytest.param(np.array(["down", "up"]), id="string-labels"),
+        pytest.param(np.array([0, 1]), id="integer-labels"),
+    ],
+)
+@pytest.mark.parametrize("pass_as_tuples", [False, True])
+def test_classifier_eval_X_eval_y_recognizes_training_set(classes, pass_as_tuples, rng):
+    """Test that passing the training data via eval_X / eval_y is treated like eval_set=[(X, y)]."""
+    X = rng.uniform(size=(1_000, 3))
+    y = classes[(X[:, 0] + rng.normal(scale=0.3, size=X.shape[0]) > 0.5).astype(int)]
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, random_state=42)
+    params = {
+        "deterministic": True,
+        "force_row_wise": True,
+        "n_estimators": 20,
+        "n_jobs": 1,
+        "seed": 708,
+        "verbose": -1,
+    }
+
+    if pass_as_tuples:
+        eval_X = (X_train, X_test)
+        eval_y = (y_train, y_test)
+        expected_eval_names = {"training", "valid_1"}
+    else:
+        eval_X = X_train
+        eval_y = y_train
+        expected_eval_names = {"training"}
+
+    with pytest.warns(LGBMDeprecationWarning, match="The argument 'eval_set' is deprecated.*"):
+        gbm_eval_set = lgb.LGBMClassifier(**params).fit(
+            X_train,
+            y_train,
+            eval_set=list(zip(eval_X, eval_y, strict=True)) if pass_as_tuples else [(eval_X, eval_y)],
+            callbacks=[lgb.early_stopping(1, verbose=False)],
+        )
+    gbm_eval_Xy = lgb.LGBMClassifier(**params).fit(
+        X_train,
+        y_train,
+        eval_X=eval_X,
+        eval_y=eval_y,
+        callbacks=[lgb.early_stopping(1, verbose=False)],
+    )
+
+    assert set(gbm_eval_Xy.evals_result_.keys()) == expected_eval_names
+    assert gbm_eval_Xy.evals_result_ == gbm_eval_set.evals_result_
+    assert gbm_eval_Xy.best_iteration_ == gbm_eval_set.best_iteration_
+    np.testing.assert_allclose(gbm_eval_Xy.predict_proba(X), gbm_eval_set.predict_proba(X))
+    if pass_as_tuples:
+        # early stopping ignores the training set and stops on the held-out set
+        assert 0 < gbm_eval_Xy.best_iteration_ < params["n_estimators"]
+    else:
+        # early stopping is disabled when only the training set is provided, as in LGBMRegressor
+        assert gbm_eval_Xy.best_iteration_ == 0
+        assert gbm_eval_Xy.booster_.current_iteration() == params["n_estimators"]

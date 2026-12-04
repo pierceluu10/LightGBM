@@ -2148,7 +2148,9 @@ class LGBMClassifier(_LGBMClassifierBase, LGBMModel):
 
         if eval_y is not None:
             if isinstance(eval_y, tuple):
-                eval_y = tuple(self._le.transform(valid_y) for valid_y in eval_y)
+                eval_y = tuple(_y if valid_y is y else self._le.transform(valid_y) for valid_y in eval_y)
+            elif eval_y is y:
+                eval_y = _y
             else:
                 eval_y = self._le.transform(eval_y)
 
